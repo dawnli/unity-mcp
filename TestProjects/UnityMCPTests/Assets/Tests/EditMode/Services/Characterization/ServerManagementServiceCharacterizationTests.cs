@@ -80,7 +80,7 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             EditorConfigurationCache.Instance.Refresh();
         }
 
-        #region StartLocalHttpServer First-Time-Confirm Gating
+        #region StartLocalHttpServer External Lifecycle
 
         // A fake launcher that records the headless launch request, then returns a harmless
         // no-op process (true / cmd exit) so Process.Start SUCCEEDS and exits immediately — no real
@@ -173,7 +173,7 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         }
 
         [Test]
-        public void StartLocalHttpServer_AlreadyConfirmed_SkipsDialogAndLaunchesHeadless()
+        public void StartLocalHttpServer_AlreadyConfirmed_DoesNotLaunchFromUnity()
         {
             // Arrange - local URL + HTTP enabled + confirmation already given.
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
@@ -184,26 +184,24 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             var launcher = new RecordingTerminalLauncher();
             var service = BuildServiceWithFakeLauncher(launcher);
 
-            // Act - non-quiet, but confirmed: must NOT show a dialog and must launch headless.
-            // (The fake launcher aborts the real spawn, so the return value may be false; we assert on the launch attempt.)
+            // Act - quiet avoids a dialog; external lifecycle must not launch from Unity.
             LogAssert.ignoreFailingMessages = true;
+            bool result;
             try
             {
-                service.StartLocalHttpServer(quiet: false);
+                result = service.StartLocalHttpServer(quiet: true);
             }
             finally
             {
                 LogAssert.ignoreFailingMessages = false;
             }
 
-            // Assert - the headless launch path was taken (gate passed without a dialog).
-            Assert.IsTrue(launcher.HeadlessCalled, "Confirmed launch should reach the headless launcher without a dialog");
-            StringAssert.Contains("uvx run mcp-for-unity", launcher.LastCommand,
-                "The headless command should be the built server command");
+            Assert.IsFalse(result, "Unity must not start externally managed HTTP Local servers");
+            Assert.IsFalse(launcher.HeadlessCalled, "External lifecycle must not reach the headless launcher");
         }
 
         [Test]
-        public void StartLocalHttpServer_Quiet_BypassesDialogAndDoesNotSetConfirmedFlag()
+        public void StartLocalHttpServer_Quiet_DoesNotLaunchOrSetConfirmedFlag()
         {
             // Arrange - local URL + HTTP enabled + NOT yet confirmed.
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
@@ -214,11 +212,12 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             var launcher = new RecordingTerminalLauncher();
             var service = BuildServiceWithFakeLauncher(launcher);
 
-            // Act - quiet (auto-start) path must never show a dialog and must launch headless.
+            // Act - quiet path must never show a dialog and must not launch headless.
             LogAssert.ignoreFailingMessages = true;
+            bool result;
             try
             {
-                service.StartLocalHttpServer(quiet: true);
+                result = service.StartLocalHttpServer(quiet: true);
             }
             finally
             {
@@ -226,13 +225,14 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             }
 
             // Assert
-            Assert.IsTrue(launcher.HeadlessCalled, "Quiet launch should reach the headless launcher without a dialog");
+            Assert.IsFalse(result, "Unity must not start externally managed HTTP Local servers");
+            Assert.IsFalse(launcher.HeadlessCalled, "Quiet path must not reach the headless launcher");
             Assert.IsFalse(EditorPrefs.GetBool(EditorPrefKeys.HttpServerLaunchConfirmed, false),
                 "Quiet auto-start must NOT set the first-time-confirm flag");
         }
 
         [Test]
-        public void StartLocalHttpServer_LaunchesIntoPerPortLaunchLog()
+        public void StartLocalHttpServer_DoesNotCreatePerPortLaunchLog()
         {
             // Arrange
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
@@ -245,19 +245,19 @@ namespace MCPForUnityTests.Editor.Services.Characterization
 
             // Act
             LogAssert.ignoreFailingMessages = true;
+            bool result;
             try
             {
-                service.StartLocalHttpServer(quiet: false);
+                result = service.StartLocalHttpServer(quiet: true);
             }
             finally
             {
                 LogAssert.ignoreFailingMessages = false;
             }
 
-            // Assert - the launch log path is the per-port server-launch log.
-            Assert.IsTrue(launcher.HeadlessCalled, "Launch should reach the headless launcher");
-            StringAssert.Contains("server-launch-59996.log", launcher.LastLogPath,
-                "Headless launch should redirect output to the per-port launch log");
+            Assert.IsFalse(result, "Unity must not start externally managed HTTP Local servers");
+            Assert.IsFalse(launcher.HeadlessCalled, "External lifecycle must not reach the headless launcher");
+            Assert.IsNull(launcher.LastLogPath, "External lifecycle must not create a Unity launch log");
         }
 
         #endregion
@@ -398,7 +398,7 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         }
 
         [Test]
-        public void CanStartLocalServer_HttpEnabledLocalUrl_ReturnsTrue()
+        public void CanStartLocalServer_HttpEnabledLocalUrl_ReturnsFalse()
         {
             // Arrange
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
@@ -410,7 +410,7 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             bool result = _service.CanStartLocalServer();
 
             // Assert
-            Assert.IsTrue(result, "Can start local server when HTTP enabled and URL is local");
+            Assert.IsFalse(result, "Unity cannot start externally managed local servers");
         }
 
         [Test]
@@ -447,7 +447,7 @@ namespace MCPForUnityTests.Editor.Services.Characterization
         }
 
         [Test]
-        public void CanStartLocalServer_HttpEnabledZeroBind_WithOptIn_ReturnsTrue()
+        public void CanStartLocalServer_HttpEnabledZeroBind_WithOptIn_ReturnsFalse()
         {
             // Arrange
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
@@ -460,7 +460,7 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             bool result = _service.CanStartLocalServer();
 
             // Assert
-            Assert.IsTrue(result, "Can start local server on 0.0.0.0 when LAN bind opt-in is enabled");
+            Assert.IsFalse(result, "Unity cannot start externally managed local servers even when LAN bind is allowed");
         }
 
         #endregion
@@ -559,7 +559,7 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             Assert.IsFalse(result, "Should return false when HTTP transport is disabled");
             Assert.IsNull(command, "Command should be null when failing");
             Assert.IsNotNull(error, "Error message should be provided");
-            Assert.That(error, Does.Contain("HTTP").IgnoreCase, "Error should mention HTTP transport");
+            Assert.That(error, Does.Contain("external launcher").IgnoreCase, "Error should mention external lifecycle ownership");
         }
 
         [Test]
@@ -578,11 +578,11 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             Assert.IsFalse(result, "Should return false for remote URL");
             Assert.IsNull(command, "Command should be null when failing");
             Assert.IsNotNull(error, "Error message should be provided");
-            Assert.That(error, Does.Contain("local").IgnoreCase, "Error should mention local address requirement");
+            Assert.That(error, Does.Contain("external launcher").IgnoreCase, "Error should mention external lifecycle ownership");
         }
 
         [Test]
-        public void TryGetLocalHttpServerCommand_LocalUrl_ReturnsCommandOrError()
+        public void TryGetLocalHttpServerCommand_LocalUrl_ReturnsFalse()
         {
             // Arrange
             EditorPrefs.SetBool(EditorPrefKeys.UseHttpTransport, true);
@@ -592,19 +592,9 @@ namespace MCPForUnityTests.Editor.Services.Characterization
             // Act
             bool result = _service.TryGetLocalHttpServerCommand(out string command, out string error);
 
-            // Assert - Success depends on uvx availability
-            if (result)
-            {
-                Assert.IsNotNull(command, "Command should be set on success");
-                Assert.IsNull(error, "Error should be null on success");
-                Assert.That(command, Does.Contain("uvx").Or.Contain("uv"), "Command should reference uvx/uv");
-            }
-            else
-            {
-                Assert.IsNotNull(error, "Error message should be provided on failure");
-            }
-
-            Assert.Pass($"TryGetLocalHttpServerCommand: success={result}, command={command ?? "null"}, error={error ?? "null"}");
+            Assert.IsFalse(result, "Unity must not expose local HTTP server launch commands");
+            Assert.IsNull(command, "Command should stay null when lifecycle is external");
+            Assert.That(error, Does.Contain("external launcher").IgnoreCase);
         }
 
         #endregion

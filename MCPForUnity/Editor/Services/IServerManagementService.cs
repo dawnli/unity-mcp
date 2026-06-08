@@ -12,45 +12,19 @@ namespace MCPForUnity.Editor.Services
         bool ClearUvxCache();
 
         /// <summary>
-        /// Start the local HTTP server headless (no terminal window), redirecting its output to a
-        /// per-port launch log. Stops any existing server on the port and clears stale artifacts first.
+        /// Local HTTP server startup is externally managed and returns false in Unity.
         /// </summary>
-        /// <param name="quiet">When true, skip confirmation dialogs (used by auto-start).</param>
-        /// <returns>True if server was started successfully, false otherwise</returns>
+        /// <param name="quiet">When true, skip explanatory dialogs.</param>
+        /// <returns>Always false for HTTP Local startup inside Unity.</returns>
         bool StartLocalHttpServer(bool quiet = false);
 
         /// <summary>
-        /// Gets the launch-log path for the configured local HTTP server port, or null if unavailable.
-        /// </summary>
-        string GetLocalHttpServerLaunchLogPath();
-
-        /// <summary>
-        /// Returns true while the most-recently launched headless server process is still alive.
-        /// Used by callers to keep waiting for reachability instead of declaring failure prematurely.
-        /// </summary>
-        bool IsManagedServerLaunchProcessAlive();
-
-        /// <summary>
-        /// True when this domain launched the local HTTP server and still holds its Process
-        /// handle. Handles do not survive domain reloads, so false also means "unknown" —
-        /// callers should wait rather than fail fast.
-        /// </summary>
-        bool HasManagedServerLaunchHandle { get; }
-
-        /// <summary>
-        /// Writes a launch-failure report to the Console (Error): the tail of the launch log,
-        /// the log path, and a copy-command hint pointing at the Manual Server Launch foldout.
-        /// </summary>
-        void LogLocalHttpServerLaunchFailure();
-
-        /// <summary>
-        /// Stop the local HTTP server by finding the process listening on the configured port
+        /// Local HTTP server shutdown is externally managed and returns false in Unity.
         /// </summary>
         bool StopLocalHttpServer();
 
         /// <summary>
-        /// Stop the Unity-managed local HTTP server if a handshake/pidfile exists,
-        /// even if the current transport selection has changed.
+        /// Unity-managed HTTP server shutdown is disabled for external lifecycle ownership.
         /// </summary>
         bool StopManagedLocalHttpServer();
 
@@ -67,7 +41,7 @@ namespace MCPForUnity.Editor.Services
         bool IsLocalHttpServerReachable();
 
         /// <summary>
-        /// Attempts to get the command that will be executed when starting the local HTTP server
+        /// Legacy local HTTP launch command access is disabled for external lifecycle ownership.
         /// </summary>
         /// <param name="command">The command that will be executed when available</param>
         /// <param name="error">Reason why a command could not be produced</param>
@@ -81,9 +55,9 @@ namespace MCPForUnity.Editor.Services
         bool IsLocalUrl();
 
         /// <summary>
-        /// Check if the local HTTP server can be started
+        /// Local HTTP server startup is externally managed and returns false in Unity.
         /// </summary>
-        /// <returns>True if HTTP transport is enabled and URL satisfies local launch security policy</returns>
+        /// <returns>Always false for HTTP Local startup inside Unity.</returns>
         bool CanStartLocalServer();
     }
 }

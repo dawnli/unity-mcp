@@ -51,7 +51,7 @@
 
 1. **安装** —— 在 Unity 里打开 Package Manager，从 git URL 添加：
    `https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main` &nbsp;_（如需固定本次发布，可用 `#v10.0.0`；也可以用 `openupm add com.coplaydev.unity-mcp`）_
-2. **配置客户端** —— `Window → MCP for Unity → Configure All Detected Clients`，一键搞定所有检测到的客户端。
+2. **启动并配置** —— 先通过项目外部启动器启动 MCP server，再打开 `Window → MCP for Unity → Configure All Detected Clients`；Unity 只连接 session，不负责启动或停止本地 server。
 3. **发个提示试试** —— *"在原点放一个立方体，加个 Rigidbody。"* 立方体几秒就出现在场景里了。
 
 <details>

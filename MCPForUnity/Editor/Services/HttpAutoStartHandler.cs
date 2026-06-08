@@ -10,8 +10,8 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>
-    /// Automatically starts the HTTP MCP bridge on editor load when the user has opted in
-    /// via the "Auto-Start on Editor Load" toggle in Advanced Settings.
+    /// Automatically reconnects the HTTP MCP bridge on editor load when an externally
+    /// managed local endpoint is available, or when remote auto-connect is enabled.
     /// This complements HttpBridgeReloadHandler (which only resumes after domain reloads).
     /// </summary>
     [InitializeOnLoad]
@@ -161,6 +161,15 @@ namespace MCPForUnity.Editor.Services
                 // Don't auto-start if bridge is already running.
                 if (MCPServiceLocator.TransportManager.IsRunning(TransportMode.Http)) return true;
 
+                bool isLocal = !HttpEndpointUtility.IsRemoteScope();
+                bool autoStartEnabled = EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false);
+                if (!isLocal && !autoStartEnabled) return true;
+                if (isLocal && !MCPServiceLocator.Server.IsLocalHttpServerReachable())
+                {
+                    McpLog.Info("[HTTP Auto-Start] Server Not Started: configured local HTTP endpoint is not reachable.");
+                    return true;
+                }
+
                 _ = AutoStartAsync();
                 return true;
             }
@@ -210,27 +219,13 @@ namespace MCPForUnity.Editor.Services
 
                 if (isLocal)
                 {
-                    // For HTTP Local: launch the server process first, then connect the bridge.
-                    // This mirrors what the UI "Start Server" button does.
-                    if (!HttpEndpointUtility.IsHttpLocalUrlAllowedForLaunch(
-                            HttpEndpointUtility.GetLocalBaseUrl(), out string policyError))
+                    // For HTTP Local: the server lifecycle is external. Unity only reconnects the session.
+                    if (!MCPServiceLocator.Server.IsLocalHttpServerReachable())
                     {
-                        McpLog.Debug($"[HTTP Auto-Start] Local URL blocked by security policy: {policyError}");
+                        McpLog.Info("[HTTP Auto-Start] Server Not Started: configured local HTTP endpoint is not reachable.");
                         return;
                     }
 
-                    // Check if server is already reachable (e.g. user started it externally).
-                    if (!MCPServiceLocator.Server.IsLocalHttpServerReachable())
-                    {
-                        bool serverStarted = MCPServiceLocator.Server.StartLocalHttpServer(quiet: true);
-                        if (!serverStarted)
-                        {
-                            McpLog.Warn("[HTTP Auto-Start] Failed to start local HTTP server");
-                            return;
-                        }
-                    }
-
-                    // Wait for the server to become reachable, then connect.
                     await WaitForServerAndConnectAsync();
                 }
                 else
@@ -279,60 +274,50 @@ namespace MCPForUnity.Editor.Services
 
         /// <summary>
         /// Waits for the local HTTP server to accept connections, then connects the bridge.
-        /// Mirrors TryAutoStartSessionAsync in McpConnectionSection: while a managed launch
-        /// process is alive, keep polling reachability and declare failure only when it exits
-        /// without the port coming up. Without a launch handle (post-reload reconnect, or a
-        /// server started externally) there is nothing to watch die, so poll to the hard cap.
+        /// The server process itself is never started here; local HTTP lifecycle is external.
         /// </summary>
         private static async Task WaitForServerAndConnectAsync()
         {
-            var server = MCPServiceLocator.Server;
-            string url = HttpEndpointUtility.GetLocalBaseUrl();
-            var pollDelay = TimeSpan.FromMilliseconds(500);
-            var hardCap = TimeSpan.FromMinutes(5);
-            double startTime = EditorApplication.timeSinceStartup;
+            const int maxAttempts = 30;
+            var shortDelay = TimeSpan.FromMilliseconds(500);
+            var longDelay = TimeSpan.FromSeconds(3);
 
-            while (true)
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
                 // Abort if user changed settings while we were waiting.
-                if (!EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false)) return;
                 if (!EditorConfigurationCache.Instance.UseHttpTransport) return;
                 if (MCPServiceLocator.TransportManager.IsRunning(TransportMode.Http)) return;
 
-                if (server.IsLocalHttpServerReachable())
+                bool reachable = MCPServiceLocator.Server.IsLocalHttpServerReachable();
+
+                if (reachable)
                 {
-                    McpLog.Info($"Server ready on {url}");
                     bool started = await MCPServiceLocator.Bridge.StartAsync();
                     if (started)
                     {
-                        McpLog.Info("Session connected");
+                        McpLog.Info("[HTTP Auto-Start] Bridge started successfully");
                         MCPForUnityEditorWindow.RequestHealthVerification();
                         return;
                     }
                 }
-
-                double elapsed = EditorApplication.timeSinceStartup - startTime;
-                bool launchProcessDied = server.HasManagedServerLaunchHandle
-                    && !server.IsManagedServerLaunchProcessAlive()
-                    && elapsed > 1.0;
-
-                if (launchProcessDied || elapsed > hardCap.TotalSeconds)
+                else if (attempt >= 20 && (attempt - 20) % 3 == 0)
                 {
-                    // Last-resort connect attempt in case reachability detection missed a live server.
-                    if (await MCPServiceLocator.Bridge.StartAsync())
+                    // Last-resort: try connecting even if not detected (process detection may fail).
+                    bool started = await MCPServiceLocator.Bridge.StartAsync();
+                    if (started)
                     {
-                        McpLog.Info("Session connected");
+                        McpLog.Info("[HTTP Auto-Start] Bridge started successfully (late connect)");
                         MCPForUnityEditorWindow.RequestHealthVerification();
                         return;
                     }
-
-                    server.LogLocalHttpServerLaunchFailure();
-                    return;
                 }
 
-                try { await Task.Delay(pollDelay); }
+                var delay = attempt < 6 ? shortDelay : longDelay;
+                try { await Task.Delay(delay); }
                 catch { return; }
             }
+
+            McpLog.Warn("[HTTP Auto-Start] Configured local HTTP server did not become reachable");
         }
 
         /// <summary>
@@ -340,17 +325,15 @@ namespace MCPForUnity.Editor.Services
         /// </summary>
         private static async Task ConnectBridgeAsync()
         {
-            string url = HttpEndpointUtility.GetRemoteBaseUrl();
-            McpLog.Info($"Connecting to {url}…");
             bool started = await MCPServiceLocator.Bridge.StartAsync();
             if (started)
             {
-                McpLog.Info("Connected");
+                McpLog.Info("[HTTP Auto-Start] Bridge started successfully (remote)");
                 MCPForUnityEditorWindow.RequestHealthVerification();
             }
             else
             {
-                McpLog.Warn("Connection failed: could not connect to remote HTTP server");
+                McpLog.Warn("[HTTP Auto-Start] Failed to connect to remote HTTP server");
             }
         }
     }
