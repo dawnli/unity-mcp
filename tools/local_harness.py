@@ -230,6 +230,17 @@ def editor_relpath(platform: str | None = None) -> str:
     return "Editor/Unity"  # linux + everything else
 
 
+def platform_join(platform: str, *parts: str) -> str:
+    """Join path parts using separators for the target platform, not the host OS."""
+    if platform.startswith("win"):
+        return str(Path(parts[0]).joinpath(*parts[1:]))
+    cleaned = [str(part).strip("/") for part in parts if str(part)]
+    if not cleaned:
+        return ""
+    prefix = "/" if str(parts[0]).startswith("/") else ""
+    return prefix + "/".join(cleaned)
+
+
 def hub_roots(platform: str | None = None, environ: dict[str, str] | None = None) -> list[str]:
     """Per-OS Hub Editor install roots (the directory that holds <version>/ dirs).
 
@@ -251,7 +262,7 @@ def hub_roots(platform: str | None = None, environ: dict[str, str] | None = None
             roots.append(r"C:\Program Files\Unity\Hub\Editor")
         return roots
     # linux + everything else
-    return [str(Path(home) / "Unity" / "Hub" / "Editor")]
+    return [platform_join(plat, home, "Unity", "Hub", "Editor")]
 
 
 def read_secondary_install_path(platform: str | None = None,
@@ -320,11 +331,11 @@ def candidate_editor_paths(version: str,
         out.append(env_editor)
 
     for root in hub_roots(plat, env):
-        out.append(str(Path(root) / version / relpath))
+        out.append(platform_join(plat, root, version, relpath))
 
     sec = read_secondary_install_path(plat, env, read_text)
     if sec:
-        out.append(str(Path(sec) / version / relpath))
+        out.append(platform_join(plat, sec, version, relpath))
 
     return out
 
@@ -392,7 +403,7 @@ def discover_editor(version: str,
             pv = parse_version(name)
             if (pv[0], pv[1]) != (target[0], target[1]):
                 continue
-            binary = str(Path(root) / name / relpath)
+            binary = platform_join(plat, root, name, relpath)
             searched.append(binary)
             if not (_exists(binary) and _is_exec(binary)):
                 continue
