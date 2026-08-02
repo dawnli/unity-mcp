@@ -899,7 +899,18 @@ class PluginHub(WebSocketEndpoint):
             else:
                 target_hash = unity_instance
         if not target_hash:
-            raise InstanceSelectionRequiredError()
+            # Strict routing still refuses to guess, but keep the refusal
+            # actionable by carrying the currently connected instance ids.
+            try:
+                sessions = await cls._registry.list_sessions(user_id=user_id)
+                available_instances = sorted(
+                    f"{session.project_name}@{session.project_hash}"
+                    for session in sessions.values()
+                )
+            except Exception:
+                available_instances = []
+            raise InstanceSelectionRequiredError(
+                available_instances=available_instances)
 
         async def _try_once() -> tuple[str | None, int, bool]:
             explicit_required = True

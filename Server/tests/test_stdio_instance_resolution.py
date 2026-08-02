@@ -1,10 +1,8 @@
 """Stdio instance-resolution guard tests.
 
-Regression coverage for #1023: the stdio connection pool used to silently
-route an unbound session (no unity_instance, no default) to the most-recently
-heartbeated editor, letting one project's session retarget another. The pool
-now refuses to guess when 2+ instances are connected, mirroring the HTTP
-"multiple connected, no active set" guard.
+Regression coverage for strict per-call routing: the stdio connection pool
+must not route an unbound request, even when one instance or a legacy default
+is available.
 """
 
 from datetime import datetime, timedelta
@@ -27,14 +25,15 @@ def _instance(name: str, port: int, heartbeat: datetime | None) -> UnityInstance
     )
 
 
-def test_resolve_none_with_single_instance_selects_it():
-    """Sole connected instance is unambiguous and selected without a hint."""
+def test_resolve_none_with_single_instance_requires_hash():
+    """Strict routing requires a project hash even for one instance."""
     pool = UnityConnectionPool()
     only = _instance("Solo", 6400, datetime.now())
 
-    resolved = pool._resolve_instance_id(None, [only])
+    with pytest.raises(ConnectionError, match="Unity project hash is required") as exc_info:
+        pool._resolve_instance_id(None, [only])
 
-    assert resolved.id == only.id
+    assert only.id in str(exc_info.value)
 
 
 def test_resolve_none_with_multiple_instances_raises():
@@ -44,7 +43,7 @@ def test_resolve_none_with_multiple_instances_raises():
     newer = _instance("Newer", 6400, now)
     older = _instance("Older", 6401, now - timedelta(seconds=30))
 
-    with pytest.raises(ConnectionError, match="Multiple Unity instances"):
+    with pytest.raises(ConnectionError, match="Unity project hash is required"):
         pool._resolve_instance_id(None, [newer, older])
 
 
@@ -67,17 +66,16 @@ def test_resolve_none_does_not_fall_back_to_most_recent_heartbeat():
     assert older.id in message
 
 
-def test_resolve_none_with_default_instance_still_works():
-    """An explicit default short-circuits the multi-instance guard."""
+def test_resolve_none_ignores_legacy_default_instance():
+    """A legacy default cannot bypass strict per-call hash routing."""
     pool = UnityConnectionPool()
     pool._default_instance_id = "Newer@newerhash"
     now = datetime.now()
     newer = _instance("Newer", 6400, now)
     older = _instance("Older", 6401, now - timedelta(seconds=30))
 
-    resolved = pool._resolve_instance_id(None, [newer, older])
-
-    assert resolved.id == "Newer@newerhash"
+    with pytest.raises(ConnectionError, match="Unity project hash is required"):
+        pool._resolve_instance_id(None, [newer, older])
 
 
 def test_resolve_explicit_identifier_unaffected_by_guard():

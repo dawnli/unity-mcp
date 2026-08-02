@@ -575,8 +575,10 @@ class UnityConnectionPool:
             )
 
         if instance_identifier is None:
+            available_ids = [instance.id for instance in instances]
             raise ConnectionError(
-                "Unity project hash is required. Pass unity_instance=\"<hash>\"."
+                "Unity project hash is required. Pass unity_instance=\"<hash>\". "
+                f"Available instances: {available_ids}."
             )
 
         identifier = instance_identifier.strip()
