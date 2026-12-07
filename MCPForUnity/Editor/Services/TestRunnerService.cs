@@ -210,6 +210,18 @@ namespace MCPForUnity.Editor.Services
             }
         }
 
+        /// <summary>Rejects EditMode execution while the user is editing a prefab.</summary>
+        /// <param name="mode">The requested test mode.</param>
+        internal static void ThrowIfPrefabStageOpen(TestMode mode)
+        {
+            if (mode != TestMode.EditMode)
+                return;
+
+            var stage = PrefabStageUtility.GetCurrentPrefabStage();
+            if (stage != null)
+                throw new InvalidOperationException($"[prefab_stage_open] EditMode 测试未启动。当前正在编辑 {stage.assetPath}。请保存需要保留的修改，退出 Prefab 编辑模式后重试。");
+        }
+
         public async Task<TestRunResult> RunTestsAsync(TestMode mode, TestFilterOptions filterOptions = null)
         {
             // The pre-reload Task no longer exists, but its Unity run may still be active.
@@ -228,7 +240,7 @@ namespace MCPForUnity.Editor.Services
             {
                 if (_runCompletionSource != null && !_runCompletionSource.Task.IsCompleted)
                 {
-                    throw new InvalidOperationException("A Unity test run is already in progress.");
+                    throw new InvalidOperationException(TestJobManager.AlreadyRunningMessage);
                 }
 
                 if (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
@@ -236,7 +248,18 @@ namespace MCPForUnity.Editor.Services
                     throw new InvalidOperationException("Cannot start a test run while the Editor is in or entering Play Mode. Stop Play Mode and try again.");
                 }
 
-                if (mode == TestMode.PlayMode)
+                // The user may have entered Prefab Mode while this request waited for test discovery.
+                ThrowIfPrefabStageOpen(mode);
+
+                if (mode == TestMode.EditMode)
+                {
+                    // EditMode cleanup reverts the starting group too. Keep earlier Prefab file edits in their own group.
+                    int authoringGroup = Undo.GetCurrentGroup();
+                    Undo.IncrementCurrentGroup();
+                    if (Undo.GetCurrentGroup() == authoringGroup)
+                        throw new InvalidOperationException("[undo_group_busy] EditMode 测试未启动。编辑器仍在处理当前 Undo 组，请在编辑操作结束后重试。");
+                }
+                else if (mode == TestMode.PlayMode)
                 {
                     // PlayMode runs transition the editor into play across multiple update ticks. Unity's
                     // built-in pipeline schedules SaveModifiedSceneTask early, but that task uses

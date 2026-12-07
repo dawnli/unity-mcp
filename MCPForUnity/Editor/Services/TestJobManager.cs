@@ -49,6 +49,8 @@ namespace MCPForUnity.Editor.Services
     [InitializeOnLoad]
     internal static class TestJobManager
     {
+        internal const string AlreadyRunningMessage = "A Unity test run is already in progress.";
+
         // Keep this small to avoid ballooning payloads during polling.
         private const int FailureCap = 25;
         private const long StuckThresholdMs = 60_000;
@@ -338,6 +340,9 @@ namespace MCPForUnity.Editor.Services
 
         public static string StartJob(TestMode mode, TestFilterOptions filterOptions = null, long initTimeoutMs = 0)
         {
+            TestRunnerService.ThrowIfPrefabStageOpen(mode);
+            var editorScheduler = TaskScheduler.FromCurrentSynchronizationContext();
+
             // Clamp to valid range: non-positive values mean "use default", cap at 10 minutes
             if (initTimeoutMs < 0) initTimeoutMs = 0;
             if (initTimeoutMs > MaxInitializationTimeoutMs) initTimeoutMs = MaxInitializationTimeoutMs;
@@ -371,7 +376,7 @@ namespace MCPForUnity.Editor.Services
             {
                 if (!string.IsNullOrEmpty(_currentJobId))
                 {
-                    throw new InvalidOperationException("A Unity test run is already in progress.");
+                    throw new InvalidOperationException(AlreadyRunningMessage);
                 }
                 Jobs[jobId] = job;
                 _currentJobId = jobId;
@@ -381,22 +386,13 @@ namespace MCPForUnity.Editor.Services
             // Kick the run (must be called on main thread; our command handlers already run there).
             Task<TestRunResult> task = MCPServiceLocator.Tests.RunTestsAsync(mode, filterOptions);
 
-            void FinalizeJob(Action finalize)
-            {
-                // Ensure state mutation happens on main thread to avoid Unity API surprises.
-                EditorApplication.delayCall += () =>
-                {
-                    try { finalize(); }
-                    catch (Exception ex) { McpLog.Error($"[TestJobManager] Finalize failed: {ex.Message}\n{ex.StackTrace}"); }
-                };
-            }
-
+            // A run rejected after waiting for discovery has no RunFinished callback.
+            // Finalize on the editor thread so polling receives the actual rejection reason.
             task.ContinueWith(t =>
             {
-                // NOTE: We now finalize jobs deterministically from the TestRunnerService RunFinished callback.
-                // This continuation is retained as a safety net in case RunFinished is not delivered.
-                FinalizeJob(() => FinalizeFromTask(jobId, t));
-            }, TaskScheduler.Default);
+                try { FinalizeFromTask(jobId, t); }
+                catch (Exception ex) { McpLog.Error($"[TestJobManager] Finalize failed: {ex.Message}\n{ex.StackTrace}"); }
+            }, editorScheduler);
 
             return jobId;
         }

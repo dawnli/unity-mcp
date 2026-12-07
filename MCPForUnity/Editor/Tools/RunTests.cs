@@ -60,7 +60,7 @@ namespace MCPForUnity.Editor.Tools
             catch (Exception ex)
             {
                 // Normalize the already-running case to a stable error token.
-                if (ex.Message != null && ex.Message.IndexOf("already in progress", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (string.Equals(ex.Message, TestJobManager.AlreadyRunningMessage, StringComparison.Ordinal))
                 {
                     return Task.FromResult<object>(new ErrorResponse("tests_running", new { reason = "tests_running", retry_after_ms = 5000 }));
                 }

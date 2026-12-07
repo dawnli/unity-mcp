@@ -858,7 +858,7 @@ wheels = [
 
 [[package]]
 name = "mcpforunityserver"
-version = "10.3.0.2"
+version = "10.3.0.3"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
