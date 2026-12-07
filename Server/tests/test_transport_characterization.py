@@ -175,18 +175,16 @@ class TestUnityInstanceMiddlewareSessionManagement:
         assert await middleware.get_active_instance(mock_context) is None
 
     @pytest.mark.asyncio
-    async def test_middleware_rejects_hash_changes(self):
-        """A FastMCP session stays bound to its first project hash."""
+    async def test_middleware_allows_hash_updates_without_locking(self):
+        """A shared FastMCP session is not locked to its first project hash."""
         middleware = UnityInstanceMiddleware()
         ctx = _make_ctx("session-123")
 
         await middleware.set_active_instance(ctx, "Project0@hash0")
         await middleware.set_active_instance(ctx, "hash0")
+        await middleware.set_active_instance(ctx, "Project1@hash1")
 
-        with pytest.raises(ValueError, match="already bound"):
-            await middleware.set_active_instance(ctx, "Project1@hash1")
-
-        assert await middleware.get_active_instance(ctx) == "hash0"
+        assert await middleware.get_active_instance(ctx) == "Project1@hash1"
 
 
 # ============================================================================
@@ -642,7 +640,7 @@ class TestUnityInstanceMiddlewareInjection:
         assert [tool.name for tool in filtered] == [tool.name for tool in original_tools]
 
     @pytest.mark.asyncio
-    async def test_list_tools_does_not_union_tools_without_bound_hash(self, mock_context, monkeypatch):
+    async def test_list_tools_unions_tools_across_sessions_without_bound_hash(self, mock_context, monkeypatch):
         middleware = UnityInstanceMiddleware()
         middleware_ctx = Mock()
         middleware_ctx.fastmcp_context = mock_context
@@ -693,8 +691,8 @@ class TestUnityInstanceMiddlewareInjection:
         names = [tool.name for tool in filtered]
         assert "manage_scene" in names
         assert "manage_asset" in names
-        assert "manage_script" in names
-        mock_get_tools.assert_not_called()
+        assert "manage_script" not in names
+        assert mock_get_tools.await_count == 2
 
 
 # ============================================================================

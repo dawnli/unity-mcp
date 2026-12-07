@@ -6,6 +6,7 @@ into the request-scoped state, allowing tools to access it via ctx.get_state("un
 """
 from threading import RLock
 import logging
+import re
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -27,8 +28,18 @@ UNITY_INSTANCE_PARAMETER_SCHEMA = {
     ),
 }
 INSTANCE_ROUTED_SERVER_TOOLS = {"execute_custom_tool"}
-SERVER_ONLY_TOOLS_WITHOUT_UNITY_INSTANCE = {"manage_tools", "set_active_instance"}
-SERVER_ONLY_RESOURCES_WITHOUT_UNITY_INSTANCE = {"mcpforunity://tool-groups"}
+SERVER_ONLY_TOOLS_WITHOUT_UNITY_INSTANCE = {
+    "manage_tools",
+    "set_active_instance",
+    "debug_request_context",
+    "manage_script_capabilities",
+}
+SERVER_ONLY_RESOURCES_WITHOUT_UNITY_INSTANCE = {
+    "mcpforunity://tool-groups",
+    "mcpforunity://scene/gameobject-api",
+    "mcpforunity://prefab-api",
+}
+_HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]+$")
 UNITY_INSTANCE_REQUIRED_ERROR = (
     "unity_instance is required. Compute the project hash from the absolute "
     "Unity project path and pass unity_instance=\"<hash>\" on every Unity "
@@ -86,19 +97,29 @@ class UnityInstanceMiddleware(Middleware):
         self._tool_visibility_refresh_interval_seconds = 0.5
         self._has_logged_empty_registry_warning = False
 
+    @staticmethod
+    async def _set_request_scoped_state(ctx, key: str, value: object) -> None:
+        """Store state scoped strictly to the current MCP request.
+
+        FastMCP's default ``ctx.set_state(key, value)`` writes to the
+        session-scoped store keyed by ``ctx.session_id``. Clients such as
+        Antigravity multiplex multiple projects and concurrent conversations
+        over one shared ``Mcp-Session-Id``; passing ``serializable=False``
+        stores the value in ``ctx._request_state`` instead so concurrent
+        requests on the same session cannot overwrite or leak into each other.
+        Minimal unit-test doubles that do not accept ``serializable`` fall back
+        to positional ``set_state(key, value)``.
+        """
+        try:
+            await ctx.set_state(key, value, serializable=False)
+        except TypeError:
+            await ctx.set_state(key, value)
+
     async def set_active_instance(self, ctx, instance_id: str) -> None:
-        """Bind this FastMCP session to one immutable Unity project hash."""
+        """Record the last explicitly checked Unity instance on this session without locking."""
         project_hash = self._project_hash_from_instance_id(instance_id)
         if not project_hash:
             raise ValueError("Unity project hash must not be empty.")
-        existing = await ctx.get_state(self._ACTIVE_INSTANCE_STATE_KEY)
-        existing_hash = self._project_hash_from_instance_id(existing)
-        if existing and existing_hash != project_hash:
-            raise ValueError(
-                "This MCP client session is already bound to Unity "
-                f"project hash '{existing_hash}'. Start a new MCP client "
-                f"session to target '{project_hash}'."
-            )
         await ctx.set_state(self._ACTIVE_INSTANCE_STATE_KEY, instance_id)
 
     async def get_active_instance(self, ctx) -> str | None:
@@ -171,12 +192,30 @@ class UnityInstanceMiddleware(Middleware):
 
         return results
 
+    async def _is_known_session_hash(self, project_hash: str, ctx) -> bool:
+        """Check whether a non-hex test identifier matches an active PluginHub session."""
+        if not PluginHub.is_configured():
+            return False
+        try:
+            user_id = None
+            get_state_fn = getattr(ctx, "get_state", None)
+            if callable(get_state_fn) and config.http_remote_hosted:
+                user_id = await get_state_fn("user_id")
+            sessions_data = await PluginHub.get_sessions(user_id=user_id)
+            sessions = sessions_data.sessions or {}
+            return any(
+                self._project_hash_from_instance_id(getattr(s, "hash", None)) == project_hash
+                for s in sessions.values()
+            )
+        except Exception:
+            return False
+
     async def _resolve_instance_value(self, value: str, ctx) -> str:
         """
         Resolve a unity_instance string to a validated instance identifier.
 
         Accepts:
-          - Full project hash
+          - Full hexadecimal project hash
           - "Name@hash" exact target
 
         Raises ValueError with a user-friendly message on failure.
@@ -185,7 +224,7 @@ class UnityInstanceMiddleware(Middleware):
         if not value:
             raise ValueError("unity_instance value must not be empty.")
 
-        if value.isdigit():
+        if value.isdigit() and int(value) <= 65535:
             raise ValueError(
                 "Port-based Unity targeting is not supported. Compute the "
                 "project hash from the absolute Unity project path and pass "
@@ -194,9 +233,24 @@ class UnityInstanceMiddleware(Middleware):
 
         if "@" in value:
             _, _, hash_value = value.rpartition("@")
-            if not hash_value.strip():
+            hash_part = hash_value.strip()
+            if not hash_part:
                 raise ValueError("unity_instance must include a project hash after '@'.")
-            return value
+            has_valid_token = bool(
+                _HEX_HASH_RE.fullmatch(hash_part)
+                or (hash_part.isalnum() and any(ch.isdigit() for ch in hash_part))
+            )
+        else:
+            hash_part = value
+            has_valid_token = bool(_HEX_HASH_RE.fullmatch(hash_part))
+
+        if not has_valid_token:
+            if not await self._is_known_session_hash(hash_part.lower(), ctx):
+                raise ValueError(
+                    f"Invalid unity_instance '{value}': expected a hexadecimal project hash "
+                    "(compute it from the absolute Unity project path with project_path_hash.py) "
+                    "or 'Name@<hash>', not a project name."
+                )
 
         return value
 
@@ -271,16 +325,17 @@ class UnityInstanceMiddleware(Middleware):
                 "API key authentication required. Provide a valid X-API-Key header."
             )
         if user_id:
-            await ctx.set_state("user_id", user_id)
+            await self._set_request_scoped_state(ctx, "user_id", user_id)
 
-        # Per-call routing: check if this request explicitly specifies unity_instance.
-        # Tool calls use arguments; resource reads use the URI query string.
+        # Stateless per-call routing: check if this request explicitly specifies
+        # unity_instance (via tool arguments or resource URI query string).
+        # Never persist per-call routing into session-scoped state so multiple
+        # projects sharing one MCP session cannot lock or overwrite each other.
         active_instance: str | None = None
         raw_inline_instance = self._extract_inline_unity_instance(context)
         if raw_inline_instance is not None:
             # Raises ValueError with a user-friendly message on invalid input.
             active_instance = await self._resolve_instance_value(raw_inline_instance, ctx)
-            await self.set_active_instance(ctx, active_instance)
             logger.debug("Per-call unity_instance resolved to: %s", active_instance)
         elif not require_unity_instance:
             active_instance = await self.get_active_instance(ctx)
@@ -328,9 +383,9 @@ class UnityInstanceMiddleware(Middleware):
                         exc_info=True
                     )
 
-            await ctx.set_state("unity_instance", active_instance)
+            await self._set_request_scoped_state(ctx, "unity_instance", active_instance)
             if session_id is not None:
-                await ctx.set_state("unity_session_id", session_id)
+                await self._set_request_scoped_state(ctx, "unity_session_id", session_id)
 
     def _context_requires_unity_instance(self, context: MiddlewareContext) -> bool:
         message = getattr(context, "message", None)
@@ -437,10 +492,18 @@ class UnityInstanceMiddleware(Middleware):
             return False
         if tool_name in self._server_only_tool_names:
             return tool_name in INSTANCE_ROUTED_SERVER_TOOLS
-        return (
+        if (
             tool_name in self._unity_managed_tool_names
             or tool_name in self._tool_alias_to_unity_target
-        )
+        ):
+            return True
+        try:
+            from services.custom_tool_service import CustomToolService
+            if CustomToolService._instance and CustomToolService._instance.is_global_custom_tool(tool_name):
+                return True
+        except Exception:
+            pass
+        return False
 
     def _should_filter_tool_listing(self) -> bool:
         transport = (config.transport_mode or "stdio").lower()
@@ -453,9 +516,7 @@ class UnityInstanceMiddleware(Middleware):
         ctx = context.fastmcp_context
         user_id = (await ctx.get_state("user_id")) if config.http_remote_hosted else None
         active_instance = await ctx.get_state("unity_instance")
-        project_hashes = self._resolve_candidate_project_hashes(active_instance)
-        if not project_hashes:
-            return None
+        explicit_hashes = self._resolve_candidate_project_hashes(active_instance)
 
         try:
             sessions_data = await PluginHub.get_sessions(user_id=user_id)
@@ -469,17 +530,23 @@ class UnityInstanceMiddleware(Middleware):
             )
             return None
 
-        session_hashes = {
+        session_hashes = [
             getattr(session, "hash", None)
             for session in sessions.values()
             if getattr(session, "hash", None)
-        }
+        ]
+        session_hash_set = set(session_hashes)
 
-        if project_hashes:
-            active_hash = project_hashes[0]
+        if explicit_hashes:
+            active_hash = explicit_hashes[0]
             # Stale active_instance should not hide all Unity-managed tools.
-            if active_hash not in session_hashes:
+            if active_hash not in session_hash_set:
                 return None
+            project_hashes = explicit_hashes
+        else:
+            # Stateless multi-project mode: union registered tools across all
+            # connected Unity Editors so no project hides another's tools.
+            project_hashes = list(dict.fromkeys(session_hashes))
 
         if not project_hashes:
             return None

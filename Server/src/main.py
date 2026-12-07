@@ -325,7 +325,7 @@ This server provides tools to interact with the Unity Game Engine Editor.
 Targeting Unity instances:
 - Before using Unity tools/resources for a known project, compute that project's normalized absolute-path hash with the Unity MCP skill.
 - Pass unity_instance="<hash>" on every Unity tool call. For resources, append ?unity_instance=<hash> to every Unity resource URI.
-- Requests without a project hash fail. A single MCP client session cannot switch to a different project hash.
+- Requests without a project hash fail. Routing is stateless per request so shared MCP sessions can target multiple projects safely without cross-project leakage.
 - mcpforunity://instances?unity_instance=<hash> only reports whether that specific hash is available; it does not list instances.
 
 Important Workflows:

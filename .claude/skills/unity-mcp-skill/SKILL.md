@@ -33,7 +33,7 @@ manage_scene(action="get_active", unity_instance=PROJECT_HASH)
 # mcpforunity://editor/state?unity_instance=PROJECT_HASH
 ```
 
-Requests without `unity_instance` fail, and one MCP client session cannot switch to a different project hash. `mcpforunity://instances?unity_instance=PROJECT_HASH` only reports whether that specific hash is available. The hash input is normalized by converting `\` to `/`, lowercasing letters, stripping a trailing `/`, stripping a trailing `/Assets` segment, and hashing the normalized project root path.
+Requests without `unity_instance` fail; routing is stateless per request so shared MCP sessions can target multiple Unity projects safely without locking or leaking across calls. `mcpforunity://instances?unity_instance=PROJECT_HASH` only reports whether that specific hash is available. The hash input is normalized by converting `\` to `/`, lowercasing letters, stripping a trailing `/`, stripping a trailing `/Assets` segment, and hashing the normalized project root path.
 
 **Always read relevant resources before using tools.** This prevents errors and provides the necessary context.
 

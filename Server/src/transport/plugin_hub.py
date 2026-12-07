@@ -279,6 +279,8 @@ class PluginHub(WebSocketEndpoint):
                     await cls._registry.unregister(session_id)
                 logger.info(
                     f"Plugin session {session_id} disconnected ({close_code})")
+        if session_id:
+            await cls._resync_server_visibility_from_active_sessions()
 
     # ------------------------------------------------------------------
     # Public API
@@ -536,9 +538,15 @@ class PluginHub(WebSocketEndpoint):
         logger.info(
             f"Registered {len(payload.tools)} tools for session {session_id}")
 
-        # Sync server-level FastMCP visibility so new MCP client sessions
-        # (e.g. new Claude Code conversations) see the correct tool set.
-        self._sync_server_tool_visibility(payload.tools)
+        # Sync server-level FastMCP visibility from the union of all connected
+        # Unity sessions so one project's disabled group does not hide tools
+        # enabled in another concurrently connected project.
+        get_all_fn = getattr(registry, "get_all_registered_tools", None)
+        if callable(get_all_fn):
+            union_tools = await get_all_fn()
+            self._sync_server_tool_visibility(union_tools or payload.tools)
+        else:
+            self._sync_server_tool_visibility(payload.tools)
 
         # Notify any already-connected MCP clients (e.g. CC over stdio) that
         # the tool list has changed so they re-fetch.
@@ -548,7 +556,8 @@ class PluginHub(WebSocketEndpoint):
             from services.custom_tool_service import CustomToolService
 
             service = CustomToolService.get_instance()
-            service.register_global_tools(payload.tools)
+            if not service.project_scoped_tools:
+                service.register_global_tools(payload.tools)
         except RuntimeError as exc:
             logger.debug(
                 "Skipping global custom tool registration: CustomToolService not initialized yet (%s)",
@@ -559,6 +568,26 @@ class PluginHub(WebSocketEndpoint):
                 "Unexpected error during global custom tool registration; "
                 "custom tools may not be available globally",
                 exc_info=exc,
+            )
+
+    @classmethod
+    async def _resync_server_visibility_from_active_sessions(cls) -> None:
+        """Re-compute server-level group visibility from remaining connected sessions."""
+        registry = cls._registry
+        if registry is None:
+            return
+        get_all_fn = getattr(registry, "get_all_registered_tools", None)
+        if not callable(get_all_fn):
+            return
+        try:
+            remaining_tools = await get_all_fn()
+            if remaining_tools:
+                cls._sync_server_tool_visibility(remaining_tools)
+                await cls._notify_mcp_tool_list_changed()
+        except Exception:
+            logger.debug(
+                "Failed to resync server tool visibility after disconnect",
+                exc_info=True,
             )
 
     @classmethod
@@ -814,6 +843,7 @@ class PluginHub(WebSocketEndpoint):
                     session_id,
                     exc_info=True,
                 )
+            await cls._resync_server_visibility_from_active_sessions()
 
         logger.debug("Evicted plugin session %s (%s)", session_id, reason)
 

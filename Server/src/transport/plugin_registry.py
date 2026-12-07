@@ -143,6 +143,15 @@ class PluginRegistry:
                 for tool in tools:
                     session.tools[tool.name] = tool
 
+    async def get_all_registered_tools(self) -> list[ToolDefinitionModel]:
+        """Return the union of tools registered across all active sessions."""
+        async with self._lock:
+            by_name: dict[str, ToolDefinitionModel] = {}
+            for session in self._sessions.values():
+                for name, tool in session.tools.items():
+                    by_name.setdefault(name, tool)
+            return list(by_name.values())
+
     async def get_session(self, session_id: str) -> PluginSession | None:
         """Fetch a session by its ``session_id``."""
 

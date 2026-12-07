@@ -77,6 +77,13 @@ class CustomToolService:
             raise RuntimeError("CustomToolService has not been initialized")
         return cls._instance
 
+    @property
+    def project_scoped_tools(self) -> bool:
+        return self._project_scoped_tools
+
+    def is_global_custom_tool(self, tool_name: str | None) -> bool:
+        return bool(tool_name and tool_name in self._global_tools)
+
     # --- HTTP Routes -----------------------------------------------------
     def _register_http_routes(self) -> None:
         # The plugin registers custom tools over the hub WebSocket (register_tools message),

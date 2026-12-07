@@ -23,8 +23,8 @@ def _normalize_instance_token(instance_token: str) -> tuple[str | None, str | No
     unity_target=None,
     group=None,
     description=(
-        "Bind this MCP client session to the computed Unity project hash. "
-        "This does not remove the requirement to pass unity_instance on every Unity request."
+        "Verify that a target Unity project hash is currently connected without locking the MCP session. "
+        "Routing is stateless per request: pass unity_instance on every Unity tool or resource call."
     ),
     annotations=ToolAnnotations(
         title="Set Active Instance",
@@ -46,7 +46,7 @@ async def set_active_instance(
             "success": False,
             "error": "Instance identifier is required. Compute the project hash from the absolute Unity project path.",
         }
-    if value.isdigit():
+    if value.isdigit() and int(value) <= 65535:
         return {
             "success": False,
             "error": "Port-based targeting is not supported. Provide the computed Unity project hash.",
@@ -112,7 +112,10 @@ async def set_active_instance(
 
     return {
         "success": True,
-        "message": f"MCP client session bound to {resolved.id}",
+        "message": (
+            f"Verified Unity instance {resolved.id} is online "
+            "(stateless per-request routing; pass unity_instance on each call)"
+        ),
         "data": {
             "instance": resolved.id,
             "session_id": getattr(ctx, "session_id", None),

@@ -36,14 +36,14 @@ class TestInstanceRoutingBasics:
         assert await middleware.get_active_instance(ctx) == "TestProject@abc123"
 
     @pytest.mark.asyncio
-    async def test_middleware_rejects_session_hash_change(self):
+    async def test_middleware_allows_session_hash_update_without_locking(self):
         middleware = UnityInstanceMiddleware()
         ctx = _make_stateful_ctx("test-session-1")
 
         await middleware.set_active_instance(ctx, "Project1@aaa")
+        await middleware.set_active_instance(ctx, "Project2@bbb")
 
-        with pytest.raises(ValueError, match="already bound"):
-            await middleware.set_active_instance(ctx, "Project2@bbb")
+        assert await middleware.get_active_instance(ctx) == "Project2@bbb"
 
     @pytest.mark.asyncio
     async def test_middleware_allows_same_hash_with_different_format(self):
