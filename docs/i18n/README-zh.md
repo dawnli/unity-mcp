@@ -196,7 +196,7 @@ MCP for Unity 通过同一个 MCP server URL 支持多个 Unity Editor 实例。
 
 ## Star 历史
 
-[![Star History Chart](https://api.star-history.com/svg?repos=CoplayDev/unity-mcp&type=Date)](https://www.star-history.com/#CoplayDev/unity-mcp&Date)
+[![Star History Chart](https://star-history.dera.page/svg?repos=CoplayDev/unity-mcp&type=Date)](https://star-history.dera.page/#CoplayDev/unity-mcp&Date)
 
 <details>
 <summary><strong>论文引用</strong></summary>

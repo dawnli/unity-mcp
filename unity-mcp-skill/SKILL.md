@@ -45,6 +45,11 @@ Requests without `unity_instance` fail, and one MCP client session cannot switch
 5. Verify results         → read_console, manage_camera(action="screenshot", unity_instance=PROJECT_HASH), resources
 ```
 
+**If a tool you need is not in your tool list, it is not necessarily missing.** Check these before troubleshooting the connection:
+
+- **Project custom tools** (C# `[McpForUnityTool]`): with project-scoped tools enabled on the server, they are *not* callable by name. List them via `mcpforunity://custom-tools` and run them with `execute_custom_tool(tool_name="...", parameters={...})`. With it disabled, they are registered as ordinary tools and appear in your list.
+- **Disabled tool groups**: over HTTP, a session starts with only the `core` group enabled. Over stdio, all groups start enabled and are then synced to the tool toggles in the Unity editor, so a tool can still be hidden. `manage_tools(action="list_groups")` shows the groups, `manage_tools(action="activate", group="...")` enables one.
+
 ## Critical Best Practices
 
 ### 1. After Writing/Editing Scripts: Wait for Compilation and Check Console
@@ -151,7 +156,7 @@ read_console(
 )
 ```
 
-### 5. Always Check `editor_state` Before Complex Operations
+### 5. Always Check `mcpforunity://editor/state` Before Complex Operations
 
 ```python
 # Read mcpforunity://editor/state?unity_instance=PROJECT_HASH to check:
@@ -295,7 +300,7 @@ manage_scene(action="get_active", unity_instance=PROJECT_HASH)
 
 | Symptom | Cause | Solution |
 |---------|-------|----------|
-| Tools return "busy" | Compilation in progress | Wait, check `editor_state` |
+| Tools return "busy" | Compilation in progress | Wait, check `mcpforunity://editor/state` |
 | "stale_file" error | File changed since SHA | Re-fetch SHA with `get_sha`, retry |
 | Connection lost | Domain reload | Wait ~5s, reconnect |
 | Commands fail silently | Missing or wrong instance hash | Pass `unity_instance=PROJECT_HASH` on every Unity request |

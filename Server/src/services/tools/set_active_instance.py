@@ -28,6 +28,11 @@ def _normalize_instance_token(instance_token: str) -> tuple[str | None, str | No
     ),
     annotations=ToolAnnotations(
         title="Set Active Instance",
+        # Changes session-local routing only; touches nothing in the project.
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
     ),
 )
 async def set_active_instance(
