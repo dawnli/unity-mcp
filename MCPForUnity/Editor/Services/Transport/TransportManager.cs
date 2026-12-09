@@ -135,10 +135,51 @@ namespace MCPForUnity.Editor.Services.Transport
         {
             return mode switch
             {
-                TransportMode.Http => _httpState,
+                TransportMode.Http => ReconciledHttpState(),
                 TransportMode.Stdio => ReconciledStdioState(),
                 _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported transport mode"),
             };
+        }
+
+        /// <summary>
+        /// The HTTP WebSocket client handles background disconnects, server registration,
+        /// and automatic reconnects outside TransportManager.StartAsync/StopAsync.
+        /// Reconciling against the live client keeps the UI and reload/auto-start guards
+        /// in sync with reality instead of showing a stale "Session Active" state after
+        /// the socket drops.
+        /// </summary>
+        private TransportState ReconciledHttpState()
+        {
+            if (_httpClient == null)
+            {
+                return _httpState;
+            }
+
+            TransportState live = _httpClient.State;
+            bool liveConnected = _httpClient.IsConnected && (live?.IsConnected ?? true);
+            bool connectivityChanged = liveConnected != _httpState.IsConnected;
+            bool metadataChanged = live != null
+                && (live.SessionId != _httpState.SessionId
+                    || live.Error != _httpState.Error
+                    || live.Details != _httpState.Details);
+
+            if (connectivityChanged || metadataChanged)
+            {
+                if (liveConnected)
+                {
+                    _httpState = (live != null && live.IsConnected)
+                        ? live
+                        : TransportState.Connected(_httpClient.TransportName);
+                }
+                else
+                {
+                    _httpState = (live != null && !live.IsConnected)
+                        ? live
+                        : TransportState.Disconnected(_httpClient.TransportName, live?.Error);
+                }
+            }
+
+            return _httpState;
         }
 
         /// <summary>

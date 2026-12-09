@@ -82,6 +82,39 @@ namespace MCPForUnityTests.Editor.Services
             }
         }
 
+        [Test]
+        public void HandleSocketClosureAsync_WhenLifecycleCancelledOrDisposed_DoesNotThrowOrWedgeFlag()
+        {
+            var client = new WebSocketTransportClient();
+            Type clientType = typeof(WebSocketTransportClient);
+            MethodInfo closureMethod = clientType.GetMethod(
+                "HandleSocketClosureAsync",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            FieldInfo ctsField = clientType.GetField(
+                "_lifecycleCts",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            FieldInfo flagField = clientType.GetField(
+                "_isReconnectingFlag",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+
+            Assert.IsNotNull(closureMethod);
+            Assert.IsNotNull(ctsField);
+            Assert.IsNotNull(flagField);
+
+            // Case 1: _lifecycleCts is null (e.g., concurrent StopAsync already tore it down).
+            var taskNull = (System.Threading.Tasks.Task)closureMethod.Invoke(client, new object[] { "WebSocket is not initialised" });
+            Assert.DoesNotThrow(() => taskNull.GetAwaiter().GetResult());
+            Assert.AreEqual(0, (int)flagField.GetValue(client));
+
+            // Case 2: _lifecycleCts is already disposed.
+            var disposedCts = new System.Threading.CancellationTokenSource();
+            disposedCts.Dispose();
+            ctsField.SetValue(client, disposedCts);
+            var taskDisposed = (System.Threading.Tasks.Task)closureMethod.Invoke(client, new object[] { "Disposed" });
+            Assert.DoesNotThrow(() => taskDisposed.GetAwaiter().GetResult());
+            Assert.AreEqual(0, (int)flagField.GetValue(client));
+        }
+
         private static List<Uri> InvokeBuildConnectionCandidateUris(Uri endpoint)
         {
             if (BuildConnectionCandidateUrisMethod == null)

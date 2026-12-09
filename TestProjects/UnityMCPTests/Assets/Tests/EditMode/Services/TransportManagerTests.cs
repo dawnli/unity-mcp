@@ -159,5 +159,65 @@ namespace MCPForUnityTests.Editor.Services
             Assert.AreEqual(2, client.StartCalls, "a completed start must not block later restarts");
             Assert.IsTrue(second.IsCompleted && second.Result);
         }
+
+        private sealed class ExternallyControlledHttpClient : IMcpTransportClient
+        {
+            public bool Connected;
+            public string SessionId = "pending";
+            public string Error;
+
+            public bool IsConnected => Connected;
+            public string TransportName => "websocket";
+            public TransportState State => Connected
+                ? TransportState.Connected("websocket", sessionId: SessionId, details: "ws://127.0.0.1:8080/hub/plugin")
+                : TransportState.Disconnected("websocket", Error ?? "Connection closed");
+
+            public Task<bool> StartAsync()
+            {
+                Connected = true;
+                Error = null;
+                return Task.FromResult(true);
+            }
+
+            public Task StopAsync()
+            {
+                Connected = false;
+                return Task.CompletedTask;
+            }
+
+            public Task<bool> VerifyAsync() => Task.FromResult(Connected);
+            public Task ReregisterToolsAsync() => Task.CompletedTask;
+        }
+
+        [Test]
+        public void GetState_Http_ReconcilesBackgroundDisconnectAndReconnect()
+        {
+            var client = new ExternallyControlledHttpClient();
+            var manager = new TransportManager();
+            manager.Configure(() => client, () => client);
+
+            Task<bool> started = manager.StartAsync(TransportMode.Http);
+            Assert.IsTrue(started.IsCompleted && started.Result);
+            Assert.IsTrue(manager.IsRunning(TransportMode.Http));
+            Assert.AreEqual("pending", manager.GetState(TransportMode.Http).SessionId);
+
+            // Background registration updates session id without going through StartAsync.
+            client.SessionId = "sess-123";
+            Assert.AreEqual("sess-123", manager.GetState(TransportMode.Http).SessionId);
+
+            // Background socket closure must immediately surface as disconnected.
+            client.Connected = false;
+            client.Error = "Server closed connection";
+            Assert.IsFalse(manager.IsRunning(TransportMode.Http),
+                "manager must not report a dead HTTP WebSocket session as connected");
+            Assert.AreEqual("Server closed connection", manager.GetState(TransportMode.Http).Error);
+
+            // Background reconnect restoring the socket must surface as connected again.
+            client.Connected = true;
+            client.SessionId = "sess-456";
+            client.Error = null;
+            Assert.IsTrue(manager.IsRunning(TransportMode.Http));
+            Assert.AreEqual("sess-456", manager.GetState(TransportMode.Http).SessionId);
+        }
     }
 }

@@ -45,6 +45,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         private CancellationTokenSource _connectionCts;
         private Task _receiveTask;
         private Task _keepAliveTask;
+        private Task _reconnectTask;
         private readonly SemaphoreSlim _sendLock = new(1, 1);
 
         private Uri _endpointUri;
@@ -123,49 +124,77 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 return false;
             }
 
+            var activeSocket = _socket;
+            if (activeSocket == null || activeSocket.State != WebSocketState.Open)
+            {
+                await StopAsync();
+                return false;
+            }
+
             // State is connected but session ID might be pending until 'registered' message
-            _state = TransportState.Connected(TransportDisplayName, sessionId: "pending", details: _endpointUri.ToString());
+            _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId ?? "pending", details: _endpointUri.ToString());
             _isConnected = true;
             return true;
         }
 
         public async Task StopAsync()
         {
-            if (_lifecycleCts == null)
+            var lifecycleCts = _lifecycleCts;
+            if (lifecycleCts == null)
             {
                 return;
             }
 
             try
             {
-                _lifecycleCts.Cancel();
+                lifecycleCts.Cancel();
             }
             catch { }
 
             await StopConnectionLoopsAsync().ConfigureAwait(false);
 
-            if (_socket != null)
+            var reconnectTask = _reconnectTask;
+            if (reconnectTask != null)
             {
                 try
                 {
-                    if (_socket.State == WebSocketState.Open || _socket.State == WebSocketState.CloseReceived)
+                    await Task.WhenAny(reconnectTask, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+                }
+                catch { }
+                if (reconnectTask.IsCompleted)
+                {
+                    _reconnectTask = null;
+                }
+            }
+
+            var socket = Interlocked.Exchange(ref _socket, null);
+            if (socket != null)
+            {
+                try
+                {
+                    if (socket.State == WebSocketState.Open || socket.State == WebSocketState.CloseReceived)
                     {
-                        await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Shutdown", CancellationToken.None).ConfigureAwait(false);
+                        using var closeTimeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Shutdown", closeTimeoutCts.Token).ConfigureAwait(false);
                     }
                 }
                 catch { }
                 finally
                 {
-                    _socket.Dispose();
-                    _socket = null;
+                    try { socket.Dispose(); } catch { }
                 }
             }
 
+            _sessionId = null;
             _isConnected = false;
+            Interlocked.Exchange(ref _isReconnectingFlag, 0);
             _state = TransportState.Disconnected(TransportDisplayName);
 
-            _lifecycleCts.Dispose();
-            _lifecycleCts = null;
+            var previousCts = Interlocked.CompareExchange(ref _lifecycleCts, null, lifecycleCts);
+            if (ReferenceEquals(previousCts, lifecycleCts))
+            {
+                try { lifecycleCts.Dispose(); } catch { }
+            }
         }
 
         /// <summary>
@@ -175,43 +204,57 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         /// </summary>
         public void ForceStop()
         {
-            try { _lifecycleCts?.Cancel(); } catch { }
-            try { _connectionCts?.Cancel(); } catch { }
+            var lifecycleCts = Interlocked.Exchange(ref _lifecycleCts, null);
+            var connectionCts = Interlocked.Exchange(ref _connectionCts, null);
+            try { lifecycleCts?.Cancel(); } catch { }
+            try { connectionCts?.Cancel(); } catch { }
 
-            if (_socket != null)
+            var socket = Interlocked.Exchange(ref _socket, null);
+            if (socket != null)
             {
-                try { _socket.Abort(); } catch { }
-                try { _socket.Dispose(); } catch { }
-                _socket = null;
+                try { socket.Abort(); } catch { }
+                try { socket.Dispose(); } catch { }
             }
 
-            try { _connectionCts?.Dispose(); } catch { }
-            _connectionCts = null;
+            try { connectionCts?.Dispose(); } catch { }
             _receiveTask = null;
             _keepAliveTask = null;
+            _reconnectTask = null;
+            _sessionId = null;
             Interlocked.Exchange(ref _isReconnectingFlag, 0);
             _isConnected = false;
             _state = TransportState.Disconnected(TransportDisplayName);
 
-            try { _lifecycleCts?.Dispose(); } catch { }
-            _lifecycleCts = null;
+            try { lifecycleCts?.Dispose(); } catch { }
         }
 
         public async Task<bool> VerifyAsync()
         {
-            if (_socket == null || _socket.State != WebSocketState.Open)
+            var socket = _socket;
+            var lifecycleCts = _lifecycleCts;
+            if (socket == null || socket.State != WebSocketState.Open || lifecycleCts == null)
             {
-                return false;
-            }
-
-            if (_lifecycleCts == null)
-            {
+                _isConnected = false;
+                if (_state.IsConnected)
+                {
+                    _state = TransportState.Disconnected(TransportDisplayName, "WebSocket is not open");
+                }
                 return false;
             }
 
             try
             {
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_lifecycleCts.Token);
+                if (lifecycleCts.IsCancellationRequested)
+                {
+                    _isConnected = false;
+                    if (_state.IsConnected)
+                    {
+                        _state = TransportState.Disconnected(TransportDisplayName, "Transport stopped");
+                    }
+                    return false;
+                }
+
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(lifecycleCts.Token);
                 timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
                 await SendPongAsync(timeoutCts.Token).ConfigureAwait(false);
                 return true;
@@ -219,6 +262,11 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             catch (Exception ex)
             {
                 McpLog.Warn($"[WebSocket] Verify ping failed: {ex.Message}");
+                if (_socket == null || _socket.State != WebSocketState.Open)
+                {
+                    _isConnected = false;
+                    _state = TransportState.Disconnected(TransportDisplayName, ex.Message);
+                }
                 return false;
             }
         }
@@ -250,8 +298,12 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
         {
             await StopConnectionLoopsAsync().ConfigureAwait(false);
 
-            _connectionCts?.Dispose();
-            _connectionCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            // Reset any prior session ID before opening a new socket so keep-alive pongs
+            // during handshake/reconnect never reference an evicted session.
+            _sessionId = null;
+
+            var oldConnectionCts = Interlocked.Exchange(ref _connectionCts, CancellationTokenSource.CreateLinkedTokenSource(token));
+            try { oldConnectionCts?.Dispose(); } catch { }
             CancellationToken connectionToken = _connectionCts.Token;
 
             Uri originalEndpoint = _endpointUri;
@@ -262,19 +314,21 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             {
                 connectionToken.ThrowIfCancellationRequested();
 
-                _socket?.Dispose();
-                _socket = new ClientWebSocket();
-                _socket.Options.KeepAliveInterval = _socketKeepAliveInterval;
+                var candidateSocket = new ClientWebSocket();
+                candidateSocket.Options.KeepAliveInterval = _socketKeepAliveInterval;
 
                 // Add API key header if configured (for remote-hosted mode)
                 if (!string.IsNullOrEmpty(_apiKey))
                 {
-                    _socket.Options.SetRequestHeader(AuthConstants.ApiKeyHeader, _apiKey);
+                    candidateSocket.Options.SetRequestHeader(AuthConstants.ApiKeyHeader, _apiKey);
                 }
+
+                var previousSocket = Interlocked.Exchange(ref _socket, candidateSocket);
+                try { previousSocket?.Dispose(); } catch { }
 
                 try
                 {
-                    await _socket.ConnectAsync(candidate, connectionToken).ConfigureAwait(false);
+                    await candidateSocket.ConnectAsync(candidate, connectionToken).ConfigureAwait(false);
                     connectedEndpoint = candidate;
                     break;
                 }
@@ -293,6 +347,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             {
                 string errorMsg = "Connection failed. Check that the server URL is correct, the server is running, and your API key (if required) is valid.";
                 McpLog.Error($"[WebSocket] {errorMsg} (Detail: {lastConnectError?.Message ?? "Unknown error"})");
+                _isConnected = false;
                 _state = TransportState.Disconnected(TransportDisplayName, errorMsg);
                 return false;
             }
@@ -313,7 +368,9 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             {
                 string regMsg = $"Registration with server failed: {ex.Message}";
                 McpLog.Error($"[WebSocket] {regMsg}");
+                _isConnected = false;
                 _state = TransportState.Disconnected(TransportDisplayName, regMsg);
+                await StopConnectionLoopsAsync(awaitTasks: false).ConfigureAwait(false);
                 return false;
             }
 
@@ -322,46 +379,48 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
         /// <summary>
         /// Stops the connection loops and disposes of the connection CTS.
-        /// Particularly useful when reconnecting, we want to ensure that background loops are cancelled correctly before starting new oens
+        /// Particularly useful when reconnecting, we want to ensure that background loops are cancelled correctly before starting new ones.
         /// </summary>
         /// <param name="awaitTasks">Whether to await the receive and keep alive tasks before disposing.</param>
         private async Task StopConnectionLoopsAsync(bool awaitTasks = true)
         {
-            if (_connectionCts != null && !_connectionCts.IsCancellationRequested)
+            var connectionCts = Interlocked.Exchange(ref _connectionCts, null);
+            if (connectionCts != null)
             {
-                try { _connectionCts.Cancel(); } catch { }
+                try { connectionCts.Cancel(); } catch { }
             }
 
-            if (_receiveTask != null)
+            var receiveTask = _receiveTask;
+            if (receiveTask != null)
             {
                 if (awaitTasks)
                 {
-                    try { await _receiveTask.ConfigureAwait(false); } catch { }
+                    try { await receiveTask.ConfigureAwait(false); } catch { }
                     _receiveTask = null;
                 }
-                else if (_receiveTask.IsCompleted)
+                else if (receiveTask.IsCompleted)
                 {
                     _receiveTask = null;
                 }
             }
 
-            if (_keepAliveTask != null)
+            var keepAliveTask = _keepAliveTask;
+            if (keepAliveTask != null)
             {
                 if (awaitTasks)
                 {
-                    try { await _keepAliveTask.ConfigureAwait(false); } catch { }
+                    try { await keepAliveTask.ConfigureAwait(false); } catch { }
                     _keepAliveTask = null;
                 }
-                else if (_keepAliveTask.IsCompleted)
+                else if (keepAliveTask.IsCompleted)
                 {
                     _keepAliveTask = null;
                 }
             }
 
-            if (_connectionCts != null)
+            if (connectionCts != null)
             {
-                _connectionCts.Dispose();
-                _connectionCts = null;
+                try { connectionCts.Dispose(); } catch { }
             }
         }
 
@@ -410,7 +469,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
         private async Task<string> ReceiveMessageAsync(CancellationToken token)
         {
-            if (_socket == null)
+            var socket = _socket;
+            if (socket == null)
             {
                 return null;
             }
@@ -423,7 +483,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             {
                 while (!token.IsCancellationRequested)
                 {
-                    WebSocketReceiveResult result = await _socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
+                    WebSocketReceiveResult result = await socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
 
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
@@ -508,7 +568,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             }
         }
 
-        private async Task HandleRegisteredAsync(JObject payload, CancellationToken token)
+        private Task HandleRegisteredAsync(JObject payload, CancellationToken token)
         {
             string newSessionId = payload.Value<string>("session_id");
             if (!string.IsNullOrEmpty(newSessionId))
@@ -516,9 +576,30 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 _sessionId = newSessionId;
                 ProjectIdentityUtility.SetSessionId(_sessionId);
                 _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId, details: _endpointUri.ToString());
+                _isConnected = true;
                 McpLog.Info($"[WebSocket] Registered with session ID: {_sessionId}", false);
 
+                // Run tool discovery/registration off the receive loop so a busy Unity main
+                // thread during startup/import/compile never blocks incoming server pings.
+                _ = SendRegisterToolsInBackgroundAsync(token);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        private async Task SendRegisterToolsInBackgroundAsync(CancellationToken token)
+        {
+            try
+            {
                 await SendRegisterToolsAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when disconnected, reloading, or stopping
+            }
+            catch (Exception ex)
+            {
+                McpLog.Warn($"[WebSocket] Background tool registration failed: {ex.Message}");
             }
         }
 
@@ -671,7 +752,8 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 try
                 {
                     await Task.Delay(_keepAliveInterval, token).ConfigureAwait(false);
-                    if (_socket == null || _socket.State != WebSocketState.Open)
+                    var socket = _socket;
+                    if (socket == null || socket.State != WebSocketState.Open)
                     {
                         break;
                     }
@@ -717,11 +799,6 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
         private async Task SendJsonAsync(JObject payload, CancellationToken token)
         {
-            if (_socket == null)
-            {
-                throw new InvalidOperationException("WebSocket is not initialised");
-            }
-
             string json = payload.ToString(Formatting.None);
             byte[] bytes = Encoding.UTF8.GetBytes(json);
             var buffer = new ArraySegment<byte>(bytes);
@@ -729,12 +806,18 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             await _sendLock.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (_socket.State != WebSocketState.Open)
+                var socket = _socket;
+                if (socket == null)
+                {
+                    throw new InvalidOperationException("WebSocket is not initialised");
+                }
+
+                if (socket.State != WebSocketState.Open)
                 {
                     throw new InvalidOperationException("WebSocket is not open");
                 }
 
-                await _socket.SendAsync(buffer, WebSocketMessageType.Text, true, token).ConfigureAwait(false);
+                await socket.SendAsync(buffer, WebSocketMessageType.Text, true, token).ConfigureAwait(false);
             }
             finally
             {
@@ -748,7 +831,22 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
             var stackTrace = new System.Diagnostics.StackTrace(true);
             McpLog.Debug($"[WebSocket] HandleSocketClosureAsync called. Reason: {reason}\nStack trace:\n{stackTrace}");
 
-            if (_lifecycleCts == null || _lifecycleCts.IsCancellationRequested)
+            var lifecycleCts = _lifecycleCts;
+            if (lifecycleCts == null)
+            {
+                return;
+            }
+
+            CancellationToken lifecycleToken;
+            try
+            {
+                if (lifecycleCts.IsCancellationRequested)
+                {
+                    return;
+                }
+                lifecycleToken = lifecycleCts.Token;
+            }
+            catch (ObjectDisposedException)
             {
                 return;
             }
@@ -758,13 +856,35 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 return;
             }
 
-            _isConnected = false;
-            _state = _state.WithError(reason ?? "Connection closed");
-            McpLog.Warn($"[WebSocket] Connection closed: {reason}");
+            bool reconnectStarted = false;
+            try
+            {
+                _isConnected = false;
+                _sessionId = null;
+                _state = TransportState.Disconnected(TransportDisplayName, reason ?? "Connection closed");
+                McpLog.Warn($"[WebSocket] Connection closed: {reason}");
 
-            await StopConnectionLoopsAsync(awaitTasks: false).ConfigureAwait(false);
+                await StopConnectionLoopsAsync(awaitTasks: false).ConfigureAwait(false);
 
-            _ = Task.Run(() => AttemptReconnectAsync(_lifecycleCts.Token), CancellationToken.None);
+                if (lifecycleToken.IsCancellationRequested || !ReferenceEquals(_lifecycleCts, lifecycleCts))
+                {
+                    return;
+                }
+
+                _reconnectTask = Task.Run(() => AttemptReconnectAsync(lifecycleToken), CancellationToken.None);
+                reconnectStarted = true;
+            }
+            catch (ObjectDisposedException)
+            {
+                // Lifecycle was disposed concurrently; finally resets _isReconnectingFlag cleanly.
+            }
+            finally
+            {
+                if (!reconnectStarted)
+                {
+                    Interlocked.Exchange(ref _isReconnectingFlag, 0);
+                }
+            }
         }
 
         private async Task AttemptReconnectAsync(CancellationToken token)
@@ -788,7 +908,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
                     if (await EstablishConnectionAsync(token).ConfigureAwait(false))
                     {
-                        _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId, details: _endpointUri.ToString());
+                        _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId ?? "pending", details: _endpointUri.ToString());
                         _isConnected = true;
                         McpLog.Info("[WebSocket] Reconnected to MCP server", false);
                         return;
@@ -798,7 +918,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
                 // Schedule exhausted — keep retrying every 30 s indefinitely so a transient
                 // server outage longer than ~49 s doesn't leave the plugin permanently dead.
                 McpLog.Warn($"[WebSocket] Initial reconnect schedule exhausted. Retrying every {ReconnectTailInterval.TotalSeconds}s until cancelled.");
-                _state = _state.WithError($"Server unreachable – retrying every {ReconnectTailInterval.TotalSeconds} s");
+                _state = TransportState.Disconnected(TransportDisplayName, $"Server unreachable – retrying every {ReconnectTailInterval.TotalSeconds} s");
                 while (!token.IsCancellationRequested)
                 {
                     try { await Task.Delay(ReconnectTailInterval, token).ConfigureAwait(false); }
@@ -806,7 +926,7 @@ namespace MCPForUnity.Editor.Services.Transport.Transports
 
                     if (await EstablishConnectionAsync(token).ConfigureAwait(false))
                     {
-                        _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId, details: _endpointUri.ToString());
+                        _state = TransportState.Connected(TransportDisplayName, sessionId: _sessionId ?? "pending", details: _endpointUri.ToString());
                         _isConnected = true;
                         McpLog.Info("[WebSocket] Reconnected to MCP server", false);
                         return;

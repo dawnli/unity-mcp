@@ -170,7 +170,7 @@ namespace MCPForUnity.Editor.Windows.Components.Advanced
 
             if (autoStartOnLoadToggle != null)
             {
-                autoStartOnLoadToggle.tooltip = "Automatically connect to the configured HTTP Remote endpoint when the Unity Editor opens. HTTP Local reconnects to the configured external server when it is already running.";
+                autoStartOnLoadToggle.tooltip = "Automatically connect the HTTP MCP session when the Unity Editor opens (HTTP Local connects to the running external server; HTTP Remote connects to the configured remote URL).";
                 var autoStartLabel = autoStartOnLoadToggle.parent?.Q<Label>();
                 if (autoStartLabel != null)
                     autoStartLabel.tooltip = autoStartOnLoadToggle.tooltip;

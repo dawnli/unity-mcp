@@ -408,3 +408,35 @@ async def test_manage_tools_list_and_toggle_groups():
     reset_res = await manage_tools(ctx, action="reset")
     assert reset_res["reset"] is True
     ctx.reset_visibility.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_plugin_hub_handle_pong_resolves_session_from_websocket():
+    """Pong frames with missing or stale session_id still refresh the live socket's heartbeat."""
+    import asyncio
+    from transport.models import PongMessage
+    from transport.plugin_hub import PluginHub
+    from transport.plugin_registry import PluginRegistry
+
+    registry = PluginRegistry()
+    loop = asyncio.get_running_loop()
+    PluginHub.configure(registry, loop)
+
+    ws_live = object()
+    await registry.register("sess-live", "ProjA", "aaaa1111", "2022.3")
+    PluginHub._connections = {"sess-live": ws_live}
+    PluginHub._last_pong = {"sess-live": 0.0}
+
+    hub = PluginHub.__new__(PluginHub)
+
+    # Missing session_id (e.g., pong sent before 'registered' processed on client)
+    await hub._handle_pong(PongMessage(type="pong", session_id=None), websocket=ws_live)
+    first_pong = PluginHub._last_pong["sess-live"]
+    assert first_pong > 0.0
+
+    # Stale session_id from an evicted session should still refresh the live socket's session,
+    # and must NOT create an orphan entry for the stale ID.
+    PluginHub._last_pong["sess-live"] = 0.0
+    await hub._handle_pong(PongMessage(type="pong", session_id="sess-evicted-old"), websocket=ws_live)
+    assert PluginHub._last_pong["sess-live"] > 0.0
+    assert "sess-evicted-old" not in PluginHub._last_pong

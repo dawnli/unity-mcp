@@ -233,7 +233,7 @@ class PluginHub(WebSocketEndpoint):
             elif message_type == "register_tools":
                 await self._handle_register_tools(websocket, RegisterToolsMessage(**data))
             elif message_type == "pong":
-                await self._handle_pong(PongMessage(**data))
+                await self._handle_pong(PongMessage(**data), websocket=websocket)
             elif message_type == "command_result":
                 await self._handle_command_result(CommandResultMessage(**data))
             else:
@@ -707,19 +707,28 @@ class PluginHub(WebSocketEndpoint):
         if future and not future.done():
             future.set_result(result)
 
-    async def _handle_pong(self, payload: PongMessage) -> None:
+    async def _handle_pong(self, payload: PongMessage, websocket: WebSocket | None = None) -> None:
         cls = type(self)
         registry = cls._registry
         lock = cls._lock
         if registry is None:
             return
-        session_id = payload.session_id
+        session_id: str | None = None
+        if websocket is not None and lock is not None:
+            async with lock:
+                session_id = next(
+                    (sid for sid, ws in cls._connections.items() if ws is websocket),
+                    None,
+                )
+        if not session_id:
+            session_id = payload.session_id
         if session_id:
             await registry.touch(session_id)
             # Record last pong time for staleness detection (under lock for consistency)
             if lock is not None:
                 async with lock:
-                    cls._last_pong[session_id] = time.monotonic()
+                    if session_id in cls._connections or websocket is None:
+                        cls._last_pong[session_id] = time.monotonic()
 
     @classmethod
     async def _ping_loop(cls, session_id: str, websocket: WebSocket) -> None:

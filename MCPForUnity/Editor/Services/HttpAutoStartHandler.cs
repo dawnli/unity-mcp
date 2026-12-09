@@ -10,9 +10,9 @@ using UnityEngine;
 namespace MCPForUnity.Editor.Services
 {
     /// <summary>
-    /// Automatically reconnects the HTTP MCP bridge on editor load when an externally
-    /// managed local endpoint is available, or when remote auto-connect is enabled.
-    /// This complements HttpBridgeReloadHandler (which only resumes after domain reloads).
+    /// Automatically connects the HTTP MCP bridge on editor load when the Auto-Start on Load
+    /// preference is enabled (connecting to the running external local server or configured
+    /// remote endpoint). Complements HttpBridgeReloadHandler (which resumes after domain reloads).
     /// </summary>
     [InitializeOnLoad]
     internal static class HttpAutoStartHandler
@@ -163,7 +163,7 @@ namespace MCPForUnity.Editor.Services
 
                 bool isLocal = !HttpEndpointUtility.IsRemoteScope();
                 bool autoStartEnabled = EditorPrefs.GetBool(EditorPrefKeys.AutoStartOnLoad, false);
-                if (!isLocal && !autoStartEnabled) return true;
+                if (!autoStartEnabled) return true;
                 if (isLocal && !MCPServiceLocator.Server.IsLocalHttpServerReachable())
                 {
                     McpLog.Info("[HTTP Auto-Start] Server Not Started: configured local HTTP endpoint is not reachable.");
